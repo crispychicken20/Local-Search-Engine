@@ -1,0 +1,4 @@
+Weeknight Cooking
+
+A recipe is a bit like an algorithm, but nobody calls a lasagna a
+Computer_Algorithm. Preheat the oven, layer, bake for forty minutes.

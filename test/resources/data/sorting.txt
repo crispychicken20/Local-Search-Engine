@@ -1,0 +1,7 @@
+Notes on Sorting
+
+A Computer Algorithm is a finite sequence of steps. Quicksort is a
+randomized computer algorithms classic: pick a pivot, partition, recurse.
+Merge sort is another computer algorithm with guaranteed n log n time.
+Doing it by hand is slow. Computer randomized algorithms are
+not what this sentence is about.
