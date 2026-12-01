@@ -1,0 +1,4 @@
+Graph Algorithms
+
+Dijkstra's shortest path is the computer algorithm most people learn first
+for weighted graphs. Breadth-first search handles unweighted graphs.
