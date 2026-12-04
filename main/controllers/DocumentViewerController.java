@@ -46,6 +46,11 @@ public final class DocumentViewerController {
         return document;
     }
 
+    /** @return every match in document order, so the viewer can highlight them all */
+    public List<Match> matches() {
+        return navigator.matches();
+    }
+
     /** @return the match the viewer should show now, or empty if there are no matches */
     public Optional<Match> current() {
         return navigator.current();

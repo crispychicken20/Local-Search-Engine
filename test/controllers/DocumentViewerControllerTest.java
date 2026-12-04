@@ -31,6 +31,11 @@ class DocumentViewerControllerTest {
     }
 
     @Test
+    void matchesReturnsAllMatchesInOrder() {
+        assertEquals(three, new DocumentViewerController(doc, three).matches());
+    }
+
+    @Test
     void nextWrapsFromLastToFirst() {
         DocumentViewerController viewer = new DocumentViewerController(doc, three);
         viewer.next();
