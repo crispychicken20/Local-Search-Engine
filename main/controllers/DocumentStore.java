@@ -7,6 +7,9 @@ import java.io.IOException;
 import java.io.ObjectInputStream;
 import java.io.ObjectOutputStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -101,7 +104,15 @@ public final class DocumentStore {
                     out.write(bytes);
                 }
             }
-            if (!temp.renameTo(saveFile)) throw new IOException("Could not save the document collection.");
+            // File.renameTo does not replace an existing file on Windows, so the second save
+            // of a document failed there. Files.move with REPLACE_EXISTING works on every OS.
+            // ATOMIC_MOVE is tried first; the fallback is for file systems that do not support it.
+            try {
+                Files.move(temp.toPath(), saveFile.toPath(),
+                        StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            } catch (AtomicMoveNotSupportedException e) {
+                Files.move(temp.toPath(), saveFile.toPath(), StandardCopyOption.REPLACE_EXISTING);
+            }
 
         } finally {
             temp.delete();

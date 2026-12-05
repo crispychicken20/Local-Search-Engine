@@ -30,6 +30,8 @@ import javax.swing.JSplitPane;
 import javax.swing.SwingUtilities;
 import controllers.DocumentStore;
 
+import controllers.FileDocumentExporter;
+
 /**
  * The single main window: the document list on the left and the closable
  * search tabs on the right.
@@ -87,6 +89,13 @@ public final class MainFrame extends JFrame {
      */
     public void openSearchTab(String searchTerm, JComponent content) {
         searchTabs.openTab(searchTerm, content);
+    }
+
+    /** Opens a document tab on the EDT. */
+    public void openDocumentTab(Document document) {
+        Objects.requireNonNull(document, "document");
+        searchTabs.openTab(document.title(),
+                new DocumentReaderPanel(document, executor, new FileDocumentExporter()));
     }
 
     /**
