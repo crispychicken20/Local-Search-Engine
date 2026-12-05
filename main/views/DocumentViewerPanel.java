@@ -5,12 +5,16 @@ import java.awt.Color;
 import java.awt.FlowLayout;
 import java.awt.geom.Rectangle2D;
 import java.io.File;
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
+import java.util.concurrent.Executor;
 
 import javax.swing.JButton;
 import javax.swing.JFileChooser;
@@ -24,7 +28,7 @@ import javax.swing.text.BadLocationException;
 import javax.swing.text.DefaultHighlighter;
 import javax.swing.text.Highlighter;
 
-import controllers.DocumentDownloader;
+import controllers.DocumentExporter;
 import controllers.DocumentViewerController;
 import models.Match;
 
@@ -38,8 +42,9 @@ import models.Match;
  * without a display.
  *
  * <p>
- * Every method here runs on the event thread. The save runs on the executor inside
- * {@link DocumentDownloader}, and its result returns through {@code SwingUtilities.invokeLater}.
+ * Every method here runs on the event thread. The file check and the save run on the executor,
+ * and their results return through {@code SwingUtilities.invokeLater}. The save itself is the
+ * team's {@link DocumentExporter} (use case 5).
  */
 public final class DocumentViewerPanel extends JPanel {
 
@@ -52,7 +57,8 @@ public final class DocumentViewerPanel extends JPanel {
             new DefaultHighlighter.DefaultHighlightPainter(new Color(255, 150, 40));
 
     private final DocumentViewerController controller;
-    private final DocumentDownloader downloader;
+    private final Executor executor;
+    private final DocumentExporter exporter;
     private final JTextArea textArea = new JTextArea();
     private final JButton previous = new JButton("Previous");
     private final JButton next = new JButton("Next");
@@ -65,12 +71,15 @@ public final class DocumentViewerPanel extends JPanel {
      * Builds the viewer for one document and its matches. Call this on the event thread.
      *
      * @param controller the document and its matches; must not be null
-     * @param downloader writes the document when Download is pressed; must not be null
+     * @param executor   runs the file check and the save; must not be null
+     * @param exporter   writes the document when Download is pressed; must not be null
      * @throws NullPointerException if an argument is null
      */
-    public DocumentViewerPanel(DocumentViewerController controller, DocumentDownloader downloader) {
+    public DocumentViewerPanel(DocumentViewerController controller, Executor executor,
+                               DocumentExporter exporter) {
         this.controller = Objects.requireNonNull(controller, "controller");
-        this.downloader = Objects.requireNonNull(downloader, "downloader");
+        this.executor = Objects.requireNonNull(executor, "executor");
+        this.exporter = Objects.requireNonNull(exporter, "exporter");
         setLayout(new BorderLayout());
 
         textArea.setText(controller.document().text());
@@ -112,11 +121,11 @@ public final class DocumentViewerPanel extends JPanel {
     }
 
     /**
-     * Asks where to save, then writes the document there. Called by the Download button.
+     * Asks where to save, then saves the document there. Called by the Download button.
      *
      * <p>
-     * The file dialog is modal and is allowed by the Nov 9 change. The write itself runs on
-     * the executor, so the window keeps responding while a large file is written.
+     * The file dialog is modal and is allowed by the Nov 9 change. The existence check and the
+     * save run on the executor, so the window keeps responding while a large file is written.
      */
     public void onDownload() {
         JFileChooser chooser = new JFileChooser();
@@ -124,19 +133,53 @@ public final class DocumentViewerPanel extends JPanel {
         if (chooser.showSaveDialog(this) != JFileChooser.APPROVE_OPTION) {
             return;
         }
-        startSave(chooser.getSelectedFile().toPath()).whenComplete(
-                (path, error) -> SwingUtilities.invokeLater(() -> showSaveResult(path, error)));
+        Path target = chooser.getSelectedFile().toPath();
+        // The check is a quick file lookup, but it still runs on the executor, as the team's
+        // reader does, so the event thread never waits on the disk.
+        CompletableFuture.supplyAsync(() -> Files.exists(target), executor)
+                .whenComplete((exists, error) ->
+                        SwingUtilities.invokeLater(() -> afterExistsCheck(target, exists, error)));
     }
 
     /**
-     * Starts writing the document to {@code target} on the executor. Package-private so the
-     * tests can run a save without opening a file dialog.
+     * Asks before replacing an existing file, then starts the save. Runs on the event thread.
      *
-     * @param target the file to create or overwrite
-     * @return a future that completes with {@code target} once the file is written
+     * @param target the chosen file
+     * @param exists whether the file already exists, or null if the check failed
+     * @param error  the failure of the check, or null if the check succeeded
+     */
+    private void afterExistsCheck(Path target, Boolean exists, Throwable error) {
+        if (error != null) {
+            showSaveResult(null, error);
+            return;
+        }
+        // The exporter replaces an existing file without asking, so ask here first.
+        if (exists && JOptionPane.showConfirmDialog(this,
+                "Replace the existing file?\n" + target, "Confirm download",
+                JOptionPane.YES_NO_OPTION, JOptionPane.WARNING_MESSAGE) != JOptionPane.YES_OPTION) {
+            return;
+        }
+        startSave(target).whenComplete(
+                (path, saveError) -> SwingUtilities.invokeLater(() -> showSaveResult(path, saveError)));
+    }
+
+    /**
+     * Writes the document to {@code target} on the executor, using the team's exporter.
+     * Package-private so the tests can run a save without opening a file dialog.
+     *
+     * @param target the file to create or replace
+     * @return a future that completes with {@code target} once the file is written, or fails with
+     *         an {@link UncheckedIOException} that holds the {@link IOException}
      */
     CompletableFuture<Path> startSave(Path target) {
-        return downloader.downloadAsync(controller.document(), target);
+        return CompletableFuture.supplyAsync(() -> {
+            try {
+                exporter.export(controller.document(), target);
+            } catch (IOException e) {
+                throw new UncheckedIOException(e);
+            }
+            return target;
+        }, executor);
     }
 
     /**
@@ -150,11 +193,16 @@ public final class DocumentViewerPanel extends JPanel {
             JOptionPane.showMessageDialog(this, "Saved to " + path);
             return;
         }
-        // The executor wraps a failure in CompletionException. Show the real cause.
-        Throwable cause = error instanceof CompletionException && error.getCause() != null
-                ? error.getCause()
-                : error;
-        JOptionPane.showMessageDialog(this, "Could not save: " + cause.getMessage(),
+        // The futures wrap failures, so unwrap to the real cause for the message.
+        Throwable cause = error;
+        if (cause instanceof CompletionException && cause.getCause() != null) {
+            cause = cause.getCause();
+        }
+        if (cause instanceof UncheckedIOException && cause.getCause() != null) {
+            cause = cause.getCause();
+        }
+        String message = cause.getMessage() == null ? cause.toString() : cause.getMessage();
+        JOptionPane.showMessageDialog(this, "Could not save: " + message,
                 "Save failed", JOptionPane.ERROR_MESSAGE);
     }
 

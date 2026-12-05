@@ -7,6 +7,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
+import java.util.concurrent.Executor;
 import java.util.function.BiConsumer;
 
 import javax.swing.JComboBox;
@@ -15,7 +16,7 @@ import javax.swing.JLabel;
 import javax.swing.JPanel;
 import javax.swing.SwingUtilities;
 
-import controllers.DocumentDownloader;
+import controllers.DocumentExporter;
 import controllers.DocumentViewerController;
 import controllers.LatestRequest;
 import controllers.SearchEngine;
@@ -42,7 +43,8 @@ public final class SearchTabPanel extends JPanel {
     private final String query;
     private final List<Document> documents;
     private final SearchEngine engine;
-    private final DocumentDownloader downloader;
+    private final Executor viewerExecutor;
+    private final DocumentExporter exporter;
     private final BiConsumer<String, JComponent> opener;
 
     // Guards each dropdown choice: only the newest choice may open a viewer.
@@ -61,16 +63,19 @@ public final class SearchTabPanel extends JPanel {
      * @param query     the search term as typed; also the name of the tabs it opens
      * @param documents the documents to search; copied, so later changes do not affect the tab
      * @param engine    runs the search and the match finding
-     * @param downloader saves the document from a viewer it opens
+     * @param viewerExecutor runs the file checks and saves of the viewers this tab opens
+     * @param exporter  writes a document when a viewer's Download is used
      * @param opener    opens a new tab: {@code (searchTerm, content)}
      * @throws NullPointerException if an argument is null
      */
     public SearchTabPanel(String query, Collection<Document> documents, SearchEngine engine,
-                          DocumentDownloader downloader, BiConsumer<String, JComponent> opener) {
+                          Executor viewerExecutor, DocumentExporter exporter,
+                          BiConsumer<String, JComponent> opener) {
         this.query = Objects.requireNonNull(query, "query");
         this.documents = List.copyOf(Objects.requireNonNull(documents, "documents"));
         this.engine = Objects.requireNonNull(engine, "engine");
-        this.downloader = Objects.requireNonNull(downloader, "downloader");
+        this.viewerExecutor = Objects.requireNonNull(viewerExecutor, "viewerExecutor");
+        this.exporter = Objects.requireNonNull(exporter, "exporter");
         this.opener = Objects.requireNonNull(opener, "opener");
 
         setLayout(new BorderLayout());
@@ -158,7 +163,7 @@ public final class SearchTabPanel extends JPanel {
             return;
         }
         DocumentViewerPanel viewer = new DocumentViewerPanel(
-                new DocumentViewerController(doc, matches), downloader);
+                new DocumentViewerController(doc, matches), viewerExecutor, exporter);
         opener.accept(query, viewer);
     }
 

@@ -13,7 +13,7 @@ import javax.swing.SwingUtilities;
 
 import org.junit.jupiter.api.Test;
 
-import controllers.DocumentDownloader;
+import controllers.FileDocumentExporter;
 import controllers.SearchEngine;
 import models.Document;
 
@@ -47,7 +47,7 @@ class SearchTabPanelTest {
     @Test
     void dropdownListsOnlyTheDocumentsThatMatch() throws Exception {
         SearchTabPanel tab = new SearchTabPanel("graph", all,
-                new SearchEngine(Runnable::run), new DocumentDownloader(Runnable::run), opener);
+                new SearchEngine(Runnable::run), Runnable::run, new FileDocumentExporter(), opener);
 
         tab.runSearch().get();
         flushEventThread();
@@ -61,7 +61,7 @@ class SearchTabPanelTest {
     @Test
     void noMatchesLeavesTheDropdownEmpty() throws Exception {
         SearchTabPanel tab = new SearchTabPanel("zebra", all,
-                new SearchEngine(Runnable::run), new DocumentDownloader(Runnable::run), opener);
+                new SearchEngine(Runnable::run), Runnable::run, new FileDocumentExporter(), opener);
 
         tab.runSearch().get();
         flushEventThread();
@@ -73,7 +73,7 @@ class SearchTabPanelTest {
     @Test
     void choosingADocumentOpensItsViewerUnderTheSearchTerm() throws Exception {
         SearchTabPanel tab = new SearchTabPanel("graph", all,
-                new SearchEngine(Runnable::run), new DocumentDownloader(Runnable::run), opener);
+                new SearchEngine(Runnable::run), Runnable::run, new FileDocumentExporter(), opener);
         tab.runSearch().get();
         flushEventThread();
 
@@ -91,7 +91,7 @@ class SearchTabPanelTest {
         // A queued executor lets the test decide the order in which the lookups finish.
         Queue<Runnable> queued = new ConcurrentLinkedQueue<>();
         SearchTabPanel tab = new SearchTabPanel("graph", all,
-                new SearchEngine(queued::add), new DocumentDownloader(Runnable::run), opener);
+                new SearchEngine(queued::add), Runnable::run, new FileDocumentExporter(), opener);
 
         // 1. Run the search, which fills the dropdown.
         tab.runSearch();

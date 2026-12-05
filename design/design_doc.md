@@ -7,7 +7,7 @@ This section covers **use case 4** (read a document with highlights and Previous
 - The viewer shows the full text of a document with every match highlighted.
 - The current match is visibly different from the other matches, and the status line reads "3 of 17 matches".
 - Previous and Next move between matches and wrap around at the ends.
-- Download writes a copy whose bytes are identical to the stored text.
+- Download writes the document text to a file through the team's exporter. Text that cannot be written (any character outside ASCII) is refused with a message. It is never silently replaced.
 - No step blocks the event thread. Finding matches, reading the file and writing the file all run on the executor.
 
 Performance targets (to be measured in the tests, not guessed):
@@ -51,7 +51,7 @@ sequenceDiagram
     alt ticket is still current
         Tab->>Ctrl: new DocumentViewerController(doc, matches)
         Ctrl->>Nav: new MatchNavigator(matches)
-        Tab->>Viewer: new DocumentViewerPanel(ctrl)
+        Tab->>Viewer: new DocumentViewerPanel(ctrl, executor, exporter)
         Tab->>Frame: openSearchTab(query, viewer)
     else a newer selection has begun
         Tab->>Tab: discard this result
@@ -139,18 +139,23 @@ sequenceDiagram
     actor User
     participant Viewer as DocumentViewerPanel
     participant Chooser as JFileChooser
-    participant Dl as DocumentDownloader
     participant Exec as Executor
+    participant Exp as FileDocumentExporter
     participant Dlg as JOptionPane
 
     User->>Viewer: clicks Download
     Viewer->>Chooser: showSaveDialog (modal dialog, allowed by Nov 9 change)
     Chooser-->>Viewer: chosen Path
-    Viewer->>Dl: downloadAsync(document, path)
-    Dl->>Exec: write task
-    Exec->>Exec: Files.write(path, text bytes as ISO-8859-1)
-    Exec-->>Viewer: future completes
-    Viewer->>Dlg: invokeLater, show "Saved" or the error
+    Viewer->>Exec: does the file already exist (quick check)
+    Exec-->>Viewer: result, back on the event thread
+    opt file already exists
+        Viewer->>Dlg: Replace the existing file? (Yes or No)
+    end
+    Viewer->>Exec: save task
+    Exec->>Exp: export(document, path)
+    Note over Exp: refuses non-ASCII text, then writes a temp file and moves it into place
+    Exp-->>Viewer: future completes, or fails with the IOException as its cause
+    Viewer->>Dlg: invokeLater, show "Saved to" the path or the error
 ```
 
 ### 4.2 Class Diagram
@@ -158,34 +163,43 @@ sequenceDiagram
 ```mermaid
 classDiagram
     class DocumentViewerPanel {
+        -Executor executor
+        -DocumentExporter exporter
         +onDownload()
     }
-    class DocumentDownloader {
-        -ExecutorService executor
-        +CompletableFuture~Path~ downloadAsync(Document, Path)
-        +static void writeExact(Document, Path)
+    class DocumentExporter {
+        <<interface>>
+        +export(Document, Path) void
+    }
+    class FileDocumentExporter {
+        +export(Document, Path) void
     }
     class Document {
         <<immutable>>
         +String text()
     }
-    DocumentViewerPanel --> DocumentDownloader
-    DocumentDownloader --> Document
+    DocumentViewerPanel --> DocumentExporter
+    FileDocumentExporter ..|> DocumentExporter
+    DocumentExporter --> Document
 ```
 
 ### 4.3 Chosen Solution
 
-- **Byte-exact copy:** the document text is written with `StandardCharsets.ISO_8859_1`. That charset maps every byte 0 to 255 to one char and back, so writing the text reproduces the original bytes.
-- **Decoding on import:** the byte round trip only holds if import decodes the file with `ISO_8859_1` too. Case 1 must follow this rule, and the download test checks it with a file that contains bytes above 127.
-- **Dialog and worker:** the save dialog is a modal `JFileChooser`. The write runs on the executor and the result comes back through `SwingUtilities.invokeLater`, so the window keeps responding while a large file is written.
+- **Team exporter:** the viewer saves through the team's `DocumentExporter` interface, implemented by `FileDocumentExporter` (merged from `origin/main`). There is one save path in the app. The team's `DocumentReaderPanel` uses the same exporter.
+- **ASCII copy:** the exporter encodes the text as US-ASCII before it opens any file. A character outside ASCII fails the save with an `IOException`, and no file is created. A replaced character never reaches the disk.
+- **Safe write:** the bytes go to a temp file in the target folder, which is then moved over the target. A failed write leaves no partial file at the target.
+- **Overwrite check:** if the target already exists, the viewer asks before replacing it. The exporter replaces without asking, so the check happens in the viewer first.
+- **Dialog and worker:** the save dialog is a modal `JFileChooser`. The existence check and the write run on the executor, and the result comes back through `SwingUtilities.invokeLater`, so the window keeps responding while a large file is written.
 
-**Why this design:** the store keeps only text (the file on disk may have moved or been deleted), so the download must rebuild the bytes from the text. ISO-8859-1 is the only common charset where that rebuild is exact for any input.
+**Why this design:** the store keeps only text (the file on disk may have moved or been deleted), so the download rebuilds the file from the text. The team's import and exporter already use US-ASCII, so the two sides agree. Using the team's exporter avoids a second, byte-exact save path. The cost is that text with characters outside ASCII cannot be downloaded yet (see Open Questions).
 
 ### 4.4 Alternatives Considered
 
 | Alternative | Why it was not chosen |
 |-------------|------------------------|
-| Write as UTF-8 | Changes the bytes of any non-ASCII input, so the copy is not byte-exact. |
+| Write as ISO-8859-1, so any imported bytes round-trip exactly | This was the design before the team's version was merged. It needs import (case 1) and the exporter to change from US-ASCII, and the team has already merged US-ASCII code. It is kept as an open question. |
+| Write as UTF-8 | Still changes the bytes of non-ASCII input. It would need the same import change as ISO-8859-1, and the team's code is ASCII. |
+| Keep our own `DocumentDownloader` next to the team's exporter | Two save paths in one app, with different rules for non-ASCII text. Dropped. |
 | Copy the original file with `Files.copy` | The store holds text, not the original file, and the original may be gone. |
 | Write on the event thread | A large write freezes the window. This breaks the rule that nothing may freeze the UI. |
 
@@ -196,7 +210,7 @@ classDiagram
 - `controllers/DocumentStore` (interface) and `controllers/InMemoryDocumentStore`: a stand-in until cases 1 and 3 supply the real store. `put` replaces by title.
 - `controllers/LatestRequest`: the stale-result guard (see 5.1).
 - `controllers/DocumentViewerController`: wraps one document and its matches, and delegates navigation to `MatchNavigator`.
-- `controllers/DocumentDownloader`: the byte-exact write (see 5.2).
+- `controllers/DocumentExporter` (interface) and `controllers/FileDocumentExporter`: the ASCII write through a temp file (see 4.3). Both come from the team's `origin/main`.
 - `views/DocumentViewerPanel`: the highlights, Previous/Next, status text, and the Download button. It searches nothing.
 - `views/SearchTabPanel`: the document dropdown. It opens the viewer tab through `MainFrame.openSearchTab`.
 
@@ -204,10 +218,10 @@ classDiagram
 
 1. **Highlight swap.** Moving to the next match removes the old current-match highlight and adds the new one. Both steps happen on the event thread in one method, so a repaint never shows two current matches.
 2. **Stale-result guard (`LatestRequest`).** Each document selection takes a ticket with `begin()`. When the match list comes back, the result is shown only if `isCurrent(ticket)` is still true. Without this guard, clicking A and then B quickly could open a tab for A after B.
-3. **Byte round trip (`DocumentDownloader`).** ISO-8859-1 on both import and download (see 4.3). A test writes a file with bytes 0x80 to 0xFF, imports it, downloads it, and compares the bytes.
+3. **Non-ASCII text (`FileDocumentExporter`).** The text is encoded before any file is opened, so a character outside ASCII fails the save and leaves no file. The viewer shows the reason in a dialog. `DocumentViewerPanelTest` saves a document containing a euro sign and checks that the target file is not created.
 4. **Thread hops.** Executor work never touches Swing. Every result goes back to the event thread with `SwingUtilities.invokeLater`, and the panel checks the ticket before it changes any component.
 
-**Tests:** each test calls the method a button calls (for example `next()` or `downloadAsync`). No test clicks a button, so the tests run without a display and do not depend on component layout.
+**Tests:** each test calls the method a button calls (for example `next()`, or `startSave`, which `onDownload` calls after the dialog). No test clicks a button, so the tests run without a display and do not depend on component layout.
 
 ## 6. Adjustments: Nov 9 Requirement Change
 
@@ -220,5 +234,7 @@ The Nov 9 change is final and affects this section:
 
 ## 7. Open Questions
 
-- **Dropdown contents.** Does the search tab's dropdown list only documents that match the query, or all documents? The Nov 9 text says "all documents", so the team must confirm before commit 7.
+- **Dropdown contents.** Does the search tab's dropdown list only documents that match the query, or all documents? The search tab currently lists matching documents, as the plan says. The Nov 9 text says "all documents", so the team must confirm before the search tab is merged.
+- **Which reader stays.** The team's `DocumentReaderPanel` (opened by `MainFrame.openDocumentTab`) and our `DocumentViewerPanel` both have a Download button. Only the viewer has highlights and Previous/Next. One of them should go, or the reader should be folded into the viewer.
+- **Non-ASCII text.** Import (case 1, on the `doc-import` branch) decodes with US-ASCII, so characters above 127 are lost at import, and downloads refuse text that has them. If the course needs exact copies of non-ASCII files, both import and the exporter must change to ISO-8859-1 (see 4.4). The team must decide.
 - **Design doc filename.** This file is `design/design_doc.md`, without a space, so GitHub links need no `%20` encoding.

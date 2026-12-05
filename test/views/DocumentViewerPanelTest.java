@@ -2,18 +2,21 @@ package views;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-import controllers.DocumentDownloader;
 import controllers.DocumentViewerController;
+import controllers.FileDocumentExporter;
 import models.Document;
 import models.Match;
 
@@ -32,7 +35,7 @@ class DocumentViewerPanelTest {
     @Test
     void firstMatchIsCurrentAndEveryMatchIsHighlighted() {
         DocumentViewerPanel viewer = new DocumentViewerPanel(
-                new DocumentViewerController(doc, three), new DocumentDownloader(Runnable::run));
+                new DocumentViewerController(doc, three), Runnable::run, new FileDocumentExporter());
 
         assertEquals(3, viewer.matchHighlightCount());
         assertEquals(0, viewer.currentHighlightStart());
@@ -43,7 +46,7 @@ class DocumentViewerPanelTest {
     @Test
     void nextMovesTheCurrentHighlightWithoutAddingDuplicates() {
         DocumentViewerPanel viewer = new DocumentViewerPanel(
-                new DocumentViewerController(doc, three), new DocumentDownloader(Runnable::run));
+                new DocumentViewerController(doc, three), Runnable::run, new FileDocumentExporter());
 
         viewer.onNext();
 
@@ -56,7 +59,7 @@ class DocumentViewerPanelTest {
     @Test
     void previousWrapsFromFirstToLast() {
         DocumentViewerPanel viewer = new DocumentViewerPanel(
-                new DocumentViewerController(doc, three), new DocumentDownloader(Runnable::run));
+                new DocumentViewerController(doc, three), Runnable::run, new FileDocumentExporter());
 
         viewer.onPrevious();
 
@@ -67,7 +70,7 @@ class DocumentViewerPanelTest {
     @Test
     void nextWrapsFromLastToFirst() {
         DocumentViewerPanel viewer = new DocumentViewerPanel(
-                new DocumentViewerController(doc, three), new DocumentDownloader(Runnable::run));
+                new DocumentViewerController(doc, three), Runnable::run, new FileDocumentExporter());
         viewer.onNext();
         viewer.onNext();
 
@@ -80,7 +83,7 @@ class DocumentViewerPanelTest {
     @Test
     void noMatchesShowsStatusAndDisablesNavigation() {
         DocumentViewerPanel viewer = new DocumentViewerPanel(
-                new DocumentViewerController(doc, List.of()), new DocumentDownloader(Runnable::run));
+                new DocumentViewerController(doc, List.of()), Runnable::run, new FileDocumentExporter());
 
         assertEquals(0, viewer.matchHighlightCount());
         assertEquals(-1, viewer.currentHighlightStart());
@@ -89,24 +92,40 @@ class DocumentViewerPanelTest {
     }
 
     @Test
-    void startSaveWritesTheDocumentBytesToTheChosenFile() throws Exception {
+    void startSaveWritesTheDocumentTextToTheChosenFile() throws Exception {
         ExecutorService pool = Executors.newSingleThreadExecutor();
         try {
-            // Every byte from 0 to 255 in one document, so a lossy save would show up.
-            byte[] original = new byte[256];
-            for (int i = 0; i < 256; i++) {
-                original[i] = (byte) i;
-            }
-            Document binary = new Document("Bytes",
-                    new String(original, StandardCharsets.ISO_8859_1));
+            Document copy = new Document("Copy", "graph copy, plain ASCII");
             DocumentViewerPanel viewer = new DocumentViewerPanel(
-                    new DocumentViewerController(binary, List.of()), new DocumentDownloader(pool));
-            Path out = dir.resolve("saved.bin");
+                    new DocumentViewerController(copy, List.of()), pool, new FileDocumentExporter());
+            Path out = dir.resolve("saved.txt");
 
             Path saved = viewer.startSave(out).get();
 
             assertEquals(out, saved);
-            assertArrayEquals(original, Files.readAllBytes(out));
+            assertArrayEquals("graph copy, plain ASCII".getBytes(StandardCharsets.US_ASCII),
+                    Files.readAllBytes(out));
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    @Test
+    void startSaveFailsWithTheExporterErrorAndWritesNothing() throws Exception {
+        ExecutorService pool = Executors.newSingleThreadExecutor();
+        try {
+            // The euro sign is not ASCII, so the team's exporter refuses the document.
+            Document priced = new Document("Price", "cost: €5");
+            DocumentViewerPanel viewer = new DocumentViewerPanel(
+                    new DocumentViewerController(priced, List.of()), pool, new FileDocumentExporter());
+            Path out = dir.resolve("never.txt");
+
+            ExecutionException e = assertThrows(ExecutionException.class,
+                    () -> viewer.startSave(out).get());
+
+            UncheckedIOException wrapped = assertInstanceOf(UncheckedIOException.class, e.getCause());
+            assertInstanceOf(IOException.class, wrapped.getCause());
+            assertFalse(Files.exists(out));
         } finally {
             pool.shutdownNow();
         }
