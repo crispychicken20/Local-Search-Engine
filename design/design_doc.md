@@ -207,7 +207,7 @@ classDiagram
 
 **Class skeletons (this section):**
 
-- `controllers/DocumentStore` (interface) and `controllers/InMemoryDocumentStore`: a stand-in until cases 1 and 3 supply the real store. `put` replaces by title.
+- `controllers/DocumentStore`: the team's case 1 store (from `doc-import`). It keeps imported documents as text, saves them to a file, and lists them with `snapshot()`. Our in-memory stand-in was removed when the two were merged.
 - `controllers/LatestRequest`: the stale-result guard (see 5.1).
 - `controllers/DocumentViewerController`: wraps one document and its matches, and delegates navigation to `MatchNavigator`.
 - `controllers/DocumentExporter` (interface) and `controllers/FileDocumentExporter`: the ASCII write through a temp file (see 4.3). Both come from the team's `origin/main`.
