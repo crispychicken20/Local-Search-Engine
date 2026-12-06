@@ -3,8 +3,11 @@ package views;
 import java.awt.BorderLayout;
 import java.awt.Dimension;
 import java.awt.FlowLayout;
+import java.awt.event.MouseAdapter;
+import java.awt.event.MouseEvent;
 import java.util.List;
 import java.util.Objects;
+import java.util.function.Consumer;
 
 import javax.swing.JButton;
 import javax.swing.JLabel;
@@ -78,6 +81,28 @@ public final class DocumentListPanel extends JPanel implements DocumentListView 
     @Override
     public void onDelete(Runnable action) {
         deleteAction = Objects.requireNonNull(action);
+    }
+
+    /**
+     * Runs {@code action} with a document when its row is double-clicked. This is not part
+     * of {@link DocumentListView}, so the list controller and its tests do not need it.
+     *
+     * @param action receives the double-clicked document
+     */
+    public void onOpen(Consumer<Document> action) {
+        Objects.requireNonNull(action);
+        table.addMouseListener(new MouseAdapter() {
+            @Override
+            public void mouseClicked(MouseEvent event) {
+                if (event.getClickCount() != 2) {
+                    return;
+                }
+                int row = table.rowAtPoint(event.getPoint());
+                if (row >= 0) {
+                    action.accept(tableModel.documentAt(row));
+                }
+            }
+        });
     }
 
     @Override

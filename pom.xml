@@ -46,7 +46,7 @@
         <configuration>
           <archive>
             <manifest>
-              <mainClass>app.LocalSearchEngine</mainClass>
+              <mainClass>views.LocalSearchEngine</mainClass>
             </manifest>
           </archive>
         </configuration>
