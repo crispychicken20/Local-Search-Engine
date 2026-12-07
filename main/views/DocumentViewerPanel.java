@@ -62,6 +62,7 @@ public final class DocumentViewerPanel extends JPanel {
     private final JTextArea textArea = new JTextArea();
     private final JButton previous = new JButton("Previous");
     private final JButton next = new JButton("Next");
+    private final JButton download = new JButton("Download");
     private final JLabel status = new JLabel();
 
     // The tag of the one highlight that marks the current match; null when there is none.
@@ -94,7 +95,6 @@ public final class DocumentViewerPanel extends JPanel {
 
         previous.addActionListener(e -> onPrevious());
         next.addActionListener(e -> onNext());
-        JButton download = new JButton("Download");
         download.addActionListener(e -> onDownload());
 
         JPanel controls = new JPanel(new FlowLayout(FlowLayout.LEFT));
@@ -102,6 +102,11 @@ public final class DocumentViewerPanel extends JPanel {
         controls.add(next);
         controls.add(status);
         controls.add(download);
+
+        boolean hasMatches = !controller.matches().isEmpty();
+        previous.setVisible(hasMatches);
+        next.setVisible(hasMatches);
+        status.setVisible(hasMatches);
 
         add(new JScrollPane(textArea), BorderLayout.CENTER);
         add(controls, BorderLayout.SOUTH);
@@ -129,11 +134,18 @@ public final class DocumentViewerPanel extends JPanel {
      */
     public void onDownload() {
         JFileChooser chooser = new JFileChooser();
-        chooser.setSelectedFile(new File(controller.document().title() + ".txt"));
+        String name = controller.document().title().replaceAll("[^A-Za-z0-9._ -]", "_").trim();
+        if (name.isEmpty()) name = "document";
+        if (!name.toLowerCase(java.util.Locale.ROOT).endsWith(".txt")) name += ".txt";
+        chooser.setSelectedFile(new File(name));
         if (chooser.showSaveDialog(this) != JFileChooser.APPROVE_OPTION) {
             return;
         }
-        Path target = chooser.getSelectedFile().toPath();
+        beginDownload(chooser.getSelectedFile().toPath());
+    }
+
+    void beginDownload(Path target) {
+        download.setEnabled(false);
         // The check is a quick file lookup, but it still runs on the executor, as the team's
         // reader does, so the event thread never waits on the disk.
         CompletableFuture.supplyAsync(() -> Files.exists(target), executor)
@@ -157,6 +169,7 @@ public final class DocumentViewerPanel extends JPanel {
         if (exists && JOptionPane.showConfirmDialog(this,
                 "Replace the existing file?\n" + target, "Confirm download",
                 JOptionPane.YES_NO_OPTION, JOptionPane.WARNING_MESSAGE) != JOptionPane.YES_OPTION) {
+            download.setEnabled(true);
             return;
         }
         startSave(target).whenComplete(
@@ -189,6 +202,7 @@ public final class DocumentViewerPanel extends JPanel {
      * @param error the failure, or null if the save succeeded
      */
     private void showSaveResult(Path path, Throwable error) {
+        download.setEnabled(true);
         if (error == null) {
             JOptionPane.showMessageDialog(this, "Saved to " + path);
             return;
