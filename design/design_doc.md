@@ -445,7 +445,7 @@ sequenceDiagram
 - Validate ASCII before writing: FileDocumentExporter rejects non-ASCII text with an IOException before creating a file.
 - Protect the destination: The exporter writes a temporary file in the target folder and moves it into place. It uses an atomic move when supported.
 - Keep file work off the UI thread: The destination check and export run on an executor; Swing shows the overwrite prompt and result.
- MVC keeps file logic out of the view. The interface supports low coupling and interchangeable exporters (DIP/Strategy), while the immutable stored text supplies the download. Background work keeps the GUI responsive for large files.
+- MVC keeps file logic out of the view. The interface supports low coupling and interchangeable exporters (DIP/Strategy), while the immutable stored text supplies the download. Background work keeps the GUI responsive for large files.
 
 #### Alternatives Considered
 
