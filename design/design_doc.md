@@ -331,16 +331,27 @@ sequenceDiagram
 
 #### Chosen Solution
 
-TODO (Brian Brown)
+> **Owner: Brian Brown** - 'DocumentListView','DocumentListPanel', 'DocumentTableModel', 'DocumentListController', 'DocumentLibrary'
 
+- **Table of documents, ordered by title:** DocumentLibrary keeps all the documents imported into the system contained in a single library, with a comparator to keep the table ordered by title, and provides the ability to remove documents that have been checked for removal. These calls come from the DocumentListPanel, which then calls the DocumentListController, and it calls the DocumentLibrary. This removes the responsibility of document management from the view/swing components, adhering to encapsulation and to the MVC design framework. 
+- **Title, preview, deletion box table:** DocumentListPanel implements the DocumentListView interface and handles the creation and displaying of the JTable used for storing the documents. It handles the displaying of all important UI elements, including the 3 column table. The DocumentTableModel class (which extends AbstractTableModel) supplies the columns for the table and handles the backend information for the table itself, including formatting document previews to the ~500 character limit. This also means that the duties of displaying the table and handling the table's information are separated, adhering to the Single Responsibility principle. 
+- **Check documents for deletion and confirm with button:** DocumentListPanel allows for the ticking of checkboxes for each document, adding it to a list of marked documents for deletion. Upon a deletion request, the panel creates a popup that lets the user confirm or cancel their delete request, which if confirmed goes through to the controller, and then to the library where the deletion occurs. This adheres to the MVC framework, and more importantly, prevents the document management logic from being handled by swing and view classes.
+- **Other notable or important elements:** The popup deletion dialogue includes the titles of the documents being deleted, the DocumentListPanel is able to be resized, and elipses are added at the end of previews.
+- **No GUI required for testing:** Due to the creation of a FakeDocumentListView class in the DocumentListControllerTest class, it can be tested without the need for a GUI. The other classes have no need for this creation of a tester class and can be tested on their own. 
 #### Alternatives Considered
 
 TODO (Brian Brown)
 
 | Alternative | Why We Did Not Choose It |
 | ----------- | ------------------------ |
-|             |                          |
-|             |                          |
+| DefaultListModel<Document> instead of DocumentLibrary, which could store the documents directly. | This would couple document collection to Swing, and makes the model harder to test without the use of Swing. It's also less reusable outside the user interface we created. |
+| Document list in MainFrame rather than use of DocumentLibrary | It's fine on smaller applications, but makes the frame responsible for handling data violating SRP, in addition to making it harder to test and harder to reuse. |
+| Deletion logic within DocumentListPanel itself | Also violates SRP by making view responsible for document management logic, and requires DocumentListPanel to know about DocumentLibrary. Increases coupling to an unnecessary degree. |
+| Using an event-listener interface instead of runnable for document deletion | Runnable is simpler, and prevents view from potentially being responsible for getting deletion selecitons. |
+| Utilizing just DocumentListPanel instead of implementing DocumentListView | Makes things simple, but also means the controller becomes coupled to Swing and prevents the controller from being easily tested with a fake view. Using DocumentListView allows for more flexibility in the future. |
+| Using JList<Document> for the DocumentListPanel | Is simpler than a JTable, but creating the preview and checkbox columns need more work, and requires additional synch between title list, preview list and deletion mechanics. |
+| DefaultTableModel instead of DocumentTableModel | Quick, in swing, adds and removes rows easily. However, uses Object values which are untyped, and could result in Document identity being lost unless it's stored separately. It also means that runtime casting errors are easier to cause, and logic can get mixed up. |
+| JavaFX TableView over DocumentTableModel | Provides stronger support for collections and more flexible rendering and cell creation, but would create bigger migration effort and is more complicated than is necessary. |
 
 ---
 
