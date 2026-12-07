@@ -208,16 +208,20 @@ sequenceDiagram
 
 #### Chosen Solution
 
-TODO (Omar Hasan)
+> **Owner: Omar Hasan** — `DocumentStore`, `DocumentStoreTest`, and import/load wiring in `MainFrame`
+
+- **One document per title:** `DocumentStore` uses a `Map<String, Document>` keyed by title. This makes it easy to check whether a title already exists. If it does, `MainFrame` asks the user before replacing the saved copy.
+- **Save the title and text together:** `DocumentStore` checks that the file contains ASCII text and saves a copy of its title and contents. On restart, it reads the saved data and rebuilds the `Document` objects. The imported copy stays the same if the original file is edited, moved, or deleted. One save file makes reloading straightforward, but each import rewrites the collection.
+- **Update the app only after saving succeeds:** `DocumentStore` writes the updated collection to a temporary file first. Once that file is moved into place, the store updates its map and `MainFrame` refreshes `DocumentLibrary`. If saving fails, the app shows an error and keeps the previous collection in memory.
+- **Keep file work off the Swing thread:** `MainFrame` handles prompts and progress updates, and `DocumentStore` handles file reading and saving on the shared worker pool. After a successful import, the refreshed `DocumentLibrary` supplies the left-hand list and phrase search. This follows MVC and keeps the window responsive during large imports.
 
 #### Alternatives Considered
 
-TODO (Omar Hasan)
-
 | Alternative | Why We Did Not Choose It |
 | ----------- | ------------------------ |
-|             |                          |
-|             |                          |
+| Store paths to the original files | Uses less disk space, but editing, moving, or deleting an original would affect what the app can read after import. |
+| Write directly to the saved collection | Takes fewer steps, but a failed write could leave the collection incomplete and prevent previously imported documents from reloading. |
+| Import on the Swing event dispatch thread | Makes the event handler simpler, but reading and saving a multi-megabyte file could freeze the window. |
 
 ---
 
