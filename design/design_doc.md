@@ -261,16 +261,26 @@ sequenceDiagram
 
 #### Chosen Solution
 
-TODO (Christopher Perez)
+> **Owner: Christopher Perez** — `PhraseMatcher`, `SearchEngine`, `Document`, `AsciiText`, `Match`, `SearchResult`, `SearchOutcome`
+
+- **Whole-phrase, case-insensitive substring match:** The four matching rules together are exactly a case-insensitive search for the query as one contiguous piece of text. `PhraseMatcher.normalizeQuery` trims only leading and trailing whitespace and lowercases ASCII `A`–`Z`; inner spaces are kept exactly. `PhraseMatcher.indexOf` then calls `String.indexOf` on the document's `searchText()`. This handles every rule without special cases: `"computer algorithm"` is found inside `"randomized computer algorithms"`, while `"Computer_Algorithm"`, extra spaces, `"Computing Algorithms"` and `"Computer randomized algorithms"` never contain the exact query characters.
+- **Lowercase once at import, not on every search:** `Document` builds `searchText()` once in its constructor with `AsciiText.toLowerAscii`, which changes only `A`–`Z`. The text keeps its exact length, so every `Match(start, end)` found in `searchText()` points to the same characters in `text()`. UC4 highlights rely on this. Java's `toLowerCase()` was avoided because it depends on locale settings and can change a string's length for some non-English characters.
+- **Non-overlapping matches:** `findAll` and `count` continue scanning from the end of each match, so `"aa"` in `"aaaa"` counts as 2, not 3. Highlights never overlap, and UC4's **Next** always moves forward to a new match.
+- **One result per matching document:** `SearchEngine.match` builds a `SearchResult` holding the match count, the first match, up to 40 characters before and after it (line breaks flattened to spaces for one-line display) and the matched text in its original casing. `SearchOutcome` collects the results sorted by `BY_TITLE` (case-insensitive, ties broken by exact title), along with the normalized query, the number of documents searched and the elapsed time.
+- **Off the Swing thread, cancellable:** `searchAsync` copies the document list (`List.copyOf`) so later imports or deletions cannot change it mid-scan. It then runs the scan on the shared executor and returns a `CompletableFuture`. The scan checks `future.isCancelled()` between documents and stops early if the future is cancelled. `SearchTabPanel` returns to the EDT with `SwingUtilities.invokeLater`, so `SearchEngine` never touches Swing.
+- **Testable without a GUI:** The synchronous static methods `search(...)` and `findMatches(...)` hold all the logic, and the async methods only move it onto the executor. `PhraseMatcherTest` asserts every example from the UC2 requirements. `SearchEngineTest.searchesSeveralMegabytesQuickly` enforces the `< 1000 ms` target on a ~20 MB corpus.
 
 #### Alternatives Considered
 
-TODO (Christopher Perez)
-
 | Alternative | Why We Did Not Choose It |
 | ----------- | ------------------------ |
-|             |                          |
-|             |                          |
+| Inverted index (word → documents) | Faster for very large collections, but it stores whole words. Matching `"algorithm"` inside `"algorithms"` and checking exact spacing would need a second scan of the text anyway. The index would also have to be updated on every import and delete. A direct scan already meets the `< 1000 ms` target for ~20 MB. |
+| Regular expressions (`Pattern.quote` + `CASE_INSENSITIVE`) | Every query must be escaped (e.g. `C++` breaks an unescaped pattern), and regex matching is slower than `String.indexOf` for plain text. Its case folding also applies to non-ASCII characters, which our ASCII-only rules do not need. |
+| Lowercase the text on every search (`text.toLowerCase()`) | Repeats megabytes of copying on every search of every document. It is also locale-dependent and can change string length, which would break UC4 highlight positions. |
+| `String.regionMatches(true, ...)` at every position | Avoids storing a lowercased copy, but compares character by character in plain Java at every position. `String.indexOf` is heavily optimized inside the JVM, and the lowercased copy only costs memory equal to the text's length. |
+| Suffix array or suffix tree | Very fast substring lookups, but it uses several times the document's size in memory and is slow to build on import. That is too much overhead for documents of a few megabytes. |
+| Count overlapping matches | `"aa"` in `"aaaa"` would give 3 matches. Highlights would stack on top of each other, and **Next** would move by a single character. |
+| Search documents in parallel (`parallelStream`) | It would use the shared common thread pool beside our 2-thread executor and compete with imports and downloads. A single worker already meets the performance target. |
 
 ---
 
