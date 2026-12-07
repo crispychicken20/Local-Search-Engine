@@ -410,46 +410,50 @@ sequenceDiagram
 #### Sequence Diagram
 
 ```mermaid
+
 sequenceDiagram
     actor User
-    participant Panel as Viewer / Reader Panel
-    participant Exp as DocumentExporter (FileDocumentExporter)
+    participant Panel as DocumentViewerPanel
+    participant Chooser as JFileChooser
+    participant Worker as Executor
+    participant Exporter as DocumentExporter
 
-    User->>Panel: clicks Download
-    Panel->>Panel: JFileChooser.showSaveDialog() -> target
-    Note over Panel,Exp: Files.exists(target) runs on background Executor
-    Panel->>Panel: check Files.exists(target), return via invokeLater
-    opt file already exists
-        Panel->>User: showConfirmDialog("Replace the existing file?")
+    User->>Panel: Click Download
+    Panel->>Chooser: showSaveDialog()
+    Chooser-->>Panel: Chosen target
+    Panel->>Worker: Submit existence check
+    Worker->>Worker: Files.exists(target)
+    Worker-->>Panel: Result via invokeLater
+    opt Target exists
+        Panel->>User: Confirm replacement
     end
-    Note over Panel,Exp: export runs on background Executor via DocumentExporter interface
-    Panel->>Exp: export(document, target)
-    Exp->>Exp: encode US-ASCII, write .tmp file, move to target
-    alt export succeeds
-        Exp-->>Panel: invokeLater(show "Saved to " + target)
-    else IOException
-        Exp-->>Panel: invokeLater(show error message)
+    Panel->>Worker: Submit save
+    Worker->>Exporter: export(document, target)
+    Exporter->>Exporter: Encode ASCII, write temp file, move
+    alt Save succeeds
+        Worker-->>Panel: Completion via invokeLater
+        Panel-->>User: Show saved message
+    else Save fails
+        Worker-->>Panel: Error via invokeLater
+        Panel-->>User: Show error dialog
     end
 ```
 
 #### Chosen Solution
 
-- **Polymorphic export through** `DocumentExporter`**:** Both `DocumentViewerPanel` and `DocumentReaderPanel` depend on the `DocumentExporter` interface rather than calling `FileDocumentExporter` directly. This keeps export logic in one place and lets JUnit tests pass in fake exporters.
-- **Validate ASCII before writing:** `FileDocumentExporter` encodes `document.text()` as US-ASCII before opening any file. Non-ASCII text throws an `IOException` immediately without creating or overwriting a file.
-- **Safe file replacement:** Bytes are written to a temporary `.tmp` file in the target folder and moved into place with `ATOMIC_MOVE` / `REPLACE_EXISTING` (cleaning up the temp file in `finally`), so a failed write never leaves a half-written file.
-- **Off-EDT existence check:** Even `Files.exists(target)` runs on the background executor so a slow drive cannot freeze the UI before showing the overwrite confirmation dialog.
-
-TODO (Abhinav Vatash)
+- Export through DocumentExporter: DocumentViewerPanel uses the interface; DocumentReaderPanel passes its exporter to the shared viewer. Tests can supply a fake exporter.
+- Validate ASCII before writing: FileDocumentExporter rejects non-ASCII text with an IOException before creating a file.
+- Protect the destination: The exporter writes a temporary file in the target folder and moves it into place. It uses an atomic move when supported.
+- Keep file work off the UI thread: The destination check and export run on an executor; Swing shows the overwrite prompt and result.
+ MVC keeps file logic out of the view. The interface supports low coupling and interchangeable exporters (DIP/Strategy), while the immutable stored text supplies the download. Background work keeps the GUI responsive for large files.
 
 #### Alternatives Considered
 
 | Alternative                                       | Why We Did Not Choose It                                                                                |
 | ------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
-| Write directly to `target` with `Files.write`     | A crash or full disk mid-write would leave a corrupted file and destroy any existing file at that path. |
-| Export as ISO-8859-1 or UTF-8                     | Does not match the plain US-ASCII rule enforced by UC1 import.                                          |
+| Write directly to the destination                 | A failed write could leave a partial file or damage an existing copy. |
 | Copy the original imported file from disk         | We store document text, not file paths, and the original file may have moved or been deleted.           |
 | Run the file check or save on the Swing UI thread | Writing a multi-megabyte file would freeze the window.                                                  |
-| TODO (Abhinav Vatash)                             |                                                                                                         |
 
 ---
 
