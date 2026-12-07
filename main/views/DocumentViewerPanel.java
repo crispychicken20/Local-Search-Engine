@@ -48,6 +48,9 @@ import models.Match;
  */
 public final class DocumentViewerPanel extends JPanel {
 
+    private static final int TEXT_CHUNK = 32 * 1024;
+    private static final int HIGHLIGHT_CHUNK = 200;
+
     /** Yellow for every match. */
     private static final Highlighter.HighlightPainter MATCH_PAINTER =
             new DefaultHighlighter.DefaultHighlightPainter(new Color(255, 235, 120));
@@ -67,6 +70,9 @@ public final class DocumentViewerPanel extends JPanel {
 
     // The tag of the one highlight that marks the current match; null when there is none.
     private Object currentTag;
+    private int loadedChars;
+    private int highlightedMatches;
+    private boolean ready;
 
     /**
      * Builds the viewer for one document and its matches. Call this on the event thread.
@@ -83,16 +89,14 @@ public final class DocumentViewerPanel extends JPanel {
         this.exporter = Objects.requireNonNull(exporter, "exporter");
         setLayout(new BorderLayout());
 
-        textArea.setText(controller.document().text());
+        boolean largeDocument = controller.document().length() > TEXT_CHUNK;
+        if (!largeDocument) {
+            textArea.setText(controller.document().text());
+            loadedChars = controller.document().length();
+        }
         textArea.setEditable(false);
         textArea.setLineWrap(true);
         textArea.setWrapStyleWord(true);
-        // Every match is highlighted once, here. Moving between matches only swaps the
-        // current highlight, so Next and Previous stay fast on a long document.
-        for (Match m : controller.matches()) {
-            addHighlight(m, MATCH_PAINTER);
-        }
-
         previous.addActionListener(e -> onPrevious());
         next.addActionListener(e -> onNext());
         download.addActionListener(e -> onDownload());
@@ -106,21 +110,57 @@ public final class DocumentViewerPanel extends JPanel {
         boolean hasMatches = !controller.matches().isEmpty();
         previous.setVisible(hasMatches);
         next.setVisible(hasMatches);
-        status.setVisible(hasMatches);
+        status.setVisible(hasMatches || largeDocument);
 
         add(new JScrollPane(textArea), BorderLayout.CENTER);
         add(controls, BorderLayout.SOUTH);
-        showCurrent();
+        if (largeDocument) {
+            status.setText("Loading document...");
+            previous.setEnabled(false);
+            next.setEnabled(false);
+            SwingUtilities.invokeLater(this::loadMoreText);
+        } else {
+            addMoreHighlights();
+        }
+    }
+
+    private void loadMoreText() {
+        String content = controller.document().text();
+        int end = Math.min(content.length(), loadedChars + TEXT_CHUNK);
+        textArea.append(content.substring(loadedChars, end));
+        loadedChars = end;
+        if (loadedChars < content.length()) {
+            SwingUtilities.invokeLater(this::loadMoreText);
+        } else {
+            addMoreHighlights();
+        }
+    }
+
+    private void addMoreHighlights() {
+        var matches = controller.matches();
+        int end = Math.min(matches.size(), highlightedMatches + HIGHLIGHT_CHUNK);
+        while (highlightedMatches < end) {
+            addHighlight(matches.get(highlightedMatches++), MATCH_PAINTER);
+        }
+        if (highlightedMatches < matches.size()) {
+            SwingUtilities.invokeLater(this::addMoreHighlights);
+        } else {
+            ready = true;
+            status.setVisible(!matches.isEmpty());
+            showCurrent();
+        }
     }
 
     /** Moves to the next match and shows it. Called by the Next button. */
     public void onNext() {
+        if (!ready) return;
         controller.next();
         showCurrent();
     }
 
     /** Moves to the previous match and shows it. Called by the Previous button. */
     public void onPrevious() {
+        if (!ready) return;
         controller.previous();
         showCurrent();
     }
@@ -303,5 +343,9 @@ public final class DocumentViewerPanel extends JPanel {
     /** @return true if Previous and Next are enabled */
     boolean navigationEnabled() {
         return previous.isEnabled() && next.isEnabled();
+    }
+
+    boolean contentReady() {
+        return ready;
     }
 }

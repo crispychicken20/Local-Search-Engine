@@ -11,12 +11,17 @@ import java.util.List;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
+
+import javax.swing.SwingUtilities;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import controllers.DocumentViewerController;
 import controllers.FileDocumentExporter;
+import controllers.SearchEngine;
 import models.Document;
 import models.Match;
 
@@ -129,5 +134,26 @@ class DocumentViewerPanelTest {
         } finally {
             pool.shutdownNow();
         }
+    }
+
+    @Test
+    void largeDocumentLoadsWithoutBlockingTheEventThread() throws Exception {
+        Document large = new Document("Large", "graph ".repeat(1000) + "x".repeat(1024 * 1024));
+        var matches = SearchEngine.findMatches(large, "graph");
+        AtomicReference<DocumentViewerPanel> panel = new AtomicReference<>();
+        long start = System.nanoTime();
+        SwingUtilities.invokeAndWait(() -> panel.set(new DocumentViewerPanel(
+                new DocumentViewerController(large, matches), Runnable::run,
+                new FileDocumentExporter())));
+        assertTrue(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start) < 1000);
+
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (!panel.get().contentReady() && System.nanoTime() < deadline) {
+            start = System.nanoTime();
+            SwingUtilities.invokeAndWait(() -> { });
+            assertTrue(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start) < 1000);
+        }
+        assertTrue(panel.get().contentReady());
+        assertEquals(matches.size(), panel.get().matchHighlightCount());
     }
 }
