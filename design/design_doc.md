@@ -340,7 +340,6 @@ sequenceDiagram
 - **No GUI required for testing:** Due to the creation of a FakeDocumentListView class in the DocumentListControllerTest class, it can be tested without the need for a GUI. The other classes have no need for this creation of a tester class and can be tested on their own. 
 #### Alternatives Considered
 
-TODO (Brian Brown)
 
 | Alternative | Why We Did Not Choose It |
 | ----------- | ------------------------ |
