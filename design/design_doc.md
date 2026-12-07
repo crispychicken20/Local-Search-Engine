@@ -1,35 +1,342 @@
-# Local Search Engine: Design Doc (Use Cases 4 and 5)
+# Local Search Engine: Design Document
 
-This section covers **use case 4** (read a document with highlights and Previous/Next) and **use case 5** (download a document). Use cases 1 to 3 are documented in their own sections.
+## 1. Goals and Non-Goals
 
-## 1. Goals
+### 1.1 Goals
 
-- The viewer shows the full text of a document with every match highlighted.
-- The current match is visibly different from the other matches, and the status line reads "3 of 17 matches".
-- Previous and Next move between matches and wrap around at the ends.
-- Download writes the document text to a file through the team's exporter. Text that cannot be written (any character outside ASCII) is refused with a message. It is never silently replaced.
-- No step blocks the event thread. Finding matches, reading the file and writing the file all run on the executor.
+Our Local Search Engine is a Java 17 Swing desktop application built with the **Model-View-Controller (MVC)** pattern across three packages: `models`, `controllers`, and `views`. Across all five use cases, the GUI must never freeze—file I/O and searching always run off the Swing Event Dispatch Thread (EDT).
 
-Performance targets (to be measured in the tests, not guessed):
+- **Single Window with Tabs:** The application runs in one main window (`MainFrame`) split into two panes. The left pane holds the search bar and the document list (Use Cases 1 and 3). The right pane holds closable tabs (`SearchTabs`) for searches and open documents (Use Cases 2, 4, and 5).
+- **Use Case 1 — Import and Save Documents:** Users import plain English US-ASCII text files (up to several megabytes) through `File > Import` and enter a title. Each title maps to one document, and documents are saved to `~/.local-search-engine.ser` so they reload when the app restarts. Imported documents are immutable read-only copies: changing or deleting the original file on disk does not affect the stored copy. Re-importing an existing title asks before replacing it, and non-ASCII files are rejected with an error message.
+- **Use Case 2 — Phrase Search:** Users search across all loaded documents by entering a phrase, which opens a new closable tab named after the search term. Matching follows four rules:
+  - Case is ignored for ASCII letters (`"computer ALGORITHM"` matches `"Computer Algorithm"`).
+  - Spaces must match exactly (`"Computer Algorithm"` does not match `"Computer_Algorithm"` or `"Computer         Algorithm"`).
+  - Contiguous substring matches are allowed inside longer text (`"Computer algorithm"` matches `"the computer algorithm"` and `"randomized computer algorithms"`).
+  - Altered or split words do not match (`"Computer Algorithms"` does not match `"Computing Algorithms"` or `"Computer randomized algorithms"`).
+  - Matching documents are sorted alphabetically by title.
+- **Use Case 3 — Document List, Deletion, and Reading:** The left table lists all documents ordered by title across three columns: **Document** (title), **Preview** (single-line snippet of up to 500 characters), and **Delete** (checkbox). Clicking **Delete selected** opens a scrollable confirmation dialog showing all checked titles before deleting them. Double-clicking a row opens that document in a read-only tab.
+- **Use Case 4 — Highlighted Viewer and Match Navigation:** Picking a matching document in a search tab opens its full text with every match highlighted in yellow and the current match highlighted in orange. A status label shows the position (e.g., `"3 of 17 matches"` or `"No matches"`), and **Previous** / **Next** buttons move through matches circularly while scrolling the current match into view.
+- **Use Case 5 — Download a Document:** Open document tabs provide a **Download** button that opens a save dialog, confirms before overwriting an existing file, and saves a plain US-ASCII copy. Any non-ASCII character or file error displays an error dialog instead of writing a broken file.
 
-| Step | Target |
-|------|--------|
-| Viewer appears after a document is chosen (match finding included), 1 MB document | under 300 ms on a typical laptop |
-| Previous or Next, with the viewer already open | under 16 ms (one frame), no executor hop |
-| Download of a 1 MB document | under 500 ms, dialog stays responsive while writing |
+### 1.2 Performance Targets
 
-These are comparable to a browser's find-in-page on a document of the same size. Numbers are revisited after the first working build.
+Our targets are based on common desktop browser expectations (instant find-in-page navigation and sub-second local search):
 
-## 2. Non-goals
+| Operation                            | Workload                                       | Target                                               | Verified By                                                                   |
+| ------------------------------------ | ---------------------------------------------- | ---------------------------------------------------- | ----------------------------------------------------------------------------- |
+| **UI responsiveness**                | Active 3 MB download or search                 | UI responds in under 100 ms (always under 500 ms)    | `DocumentReaderPanelTest` checks EDT response `< 500 ms` during a 3 MB save   |
+| **Import and reload (UC1)**          | 3 MB ASCII file                                | Under 500 ms, UI stays responsive                    | `DocumentStoreTest.importsSeveralMegabytes`                                   |
+| **Phrase search (UC2)**              | ~20 MB corpus (10 documents of ~2 MB each)     | Under 1,000 ms (under 100 ms for normal small files) | `SearchEngineTest.searchesSeveralMegabytesQuickly` (`< 1000 ms`)              |
+| **Open highlighted viewer (UC4)**    | 1 MB document (finding matches + highlighting) | Under 300 ms                                         | Pre-lowercased `Document.searchText()` avoids re-lowercasing on search        |
+| **Previous / Next navigation (UC4)** | Any open document                              | Under 16 ms (one frame, no background hop)           | Yellow highlights painted once on open; navigation swaps one orange highlight |
+| **Download document (UC5)**          | 1–3 MB ASCII file                              | Under 500 ms, UI stays responsive                    | `FileDocumentExporterTest.exportsSeveralMegabytes`                            |
 
-- No editing of the text. Imported documents are immutable (see `models/Document`).
-- No formatting: no fonts, images, or HTML rendering. The text is shown as plain text.
-- No search inside the viewer. The viewer receives its matches from the search (use case 2) and never searches for itself.
-- No download of search results or of several documents at once.
+### 1.3 Non-Goals
 
-## 3. Use Case 4: Read a Document with Highlights
+- **No GUI freezing:** Disk I/O and search scans never run on the Swing UI thread.
+- **No multiple frames:** Beyond standard modal dialogs (`JFileChooser`, `JOptionPane`), everything stays in one `JFrame` using tabs.
+- **No editing documents:** Imported `Document` objects are immutable.
+- **No rich formatting:** No fonts, images, HTML, or binary files—only plain US-ASCII text.
+- **No non-ASCII encodings:** Files containing non-ASCII bytes are rejected with an error instead of being silently modified.
+- **No fuzzy or regex search:** Search only performs exact-space, case-insensitive phrase matching.
+- **No searching inside the viewer or bulk export:** The viewer uses matches provided by UC2, and Download exports one document at a time.
 
-### 3.1 Sequence
+---
+
+## 2. Design
+
+### 2.1 Overall Architecture & UML Class Diagram
+
+We divide our classes into three MVC packages so our models and business logic do not depend on Swing:
+
+- `models`**:** `Document`, `AsciiText`, `DocumentLibrary`, `Match`, `SearchResult`, `SearchOutcome`.
+- `controllers`**:** `DocumentStore`, `SearchEngine`, `PhraseMatcher`, `LatestRequest`, `DocumentListController`, `DocumentViewerController`, `MatchNavigator`, `DocumentExporter`, `FileDocumentExporter`.
+- `views`**:** `LocalSearchEngine`, `MainFrame`, `SearchTabs`, `SearchTabPanel`, `DocumentListView`, `DocumentListPanel`, `DocumentTableModel`, `DocumentViewerPanel`, `DocumentReaderPanel`.
+
+**Interfaces and Polymorphism:** We use two interfaces to keep controllers and views decoupled and easy to test with fakes:
+
+- `DocumentListView` lets `DocumentListController` update the table and request delete confirmations without depending on Swing (`DocumentListPanel` implements it in production; `FakeDocumentListView` implements it in JUnit tests).
+- `DocumentExporter` is a single-abstract-method (`@FunctionalInterface`) interface implemented by `FileDocumentExporter`, allowing both `DocumentViewerPanel` and `DocumentReaderPanel` to share one export contract while tests can substitute a fake exporter.
+
+#### Chosen Threading / Concurrency Design
+
+- **One shared 2-thread pool:** `LocalSearchEngine.main` creates a single `Executors.newFixedThreadPool(2)` on the EDT and passes it to `MainFrame`, which shuts it down with `executor.shutdownNow()` in `windowClosed` so no worker thread outlives the window.
+- **Strict thread boundary:** Every potentially slow task—loading `~/.local-search-engine.ser`, importing files, searching, finding highlight positions, checking `Files.exists`, and exporting—runs on the worker pool via `CompletableFuture` or `executor.execute(...)`. Every Swing update returns to the EDT through `SwingUtilities.invokeLater(...)`.
+- **Two workers instead of one:** Using two threads lets a slow search over large documents run without blocking an import or download from starting, while keeping thread count bounded.
+
+#### Alternatives Considered
+
+| Alternative                                          | Why We Did Not Choose It                                                                                                                                                                        |
+| ---------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Use `SwingWorker` for each background task           | Couples background work to Swing classes. Injecting a plain `Executor` keeps `controllers` Swing-free and lets JUnit tests pass `Runnable::run` or a queued executor for deterministic testing. |
+| Single-threaded executor (`newSingleThreadExecutor`) | A slow search over large documents would block an import or download from starting until the search finished.                                                                                   |
+| Unbounded thread pool (`newCachedThreadPool`)        | Rapidly opening multiple search tabs or file operations could spawn unnecessary threads competing for CPU and disk I/O.                                                                         |
+
+#### System Class Diagram
+
+```mermaid
+classDiagram
+    class MainFrame {
+        +openSearchTab(String, JComponent)
+        +openDocumentTab(Document)
+    }
+    class DocumentStore {
+        +load()
+        +importFile(File, String, boolean)
+        +snapshot() List~Document~
+    }
+    class DocumentLibrary {
+        +addAll(Collection~Document~)
+        +removeAll(Collection~Document~)
+        +documents() List~Document~
+    }
+    class DocumentListController {
+        +refresh()
+    }
+    class DocumentListView {
+        <<interface>>
+        +setDocuments(List~Document~)
+        +checkedDocuments() List~Document~
+        +showDeleteConfirmation(List~Document~, Runnable)
+        +onDelete(Runnable)
+    }
+    class DocumentListPanel {
+        +onOpen(Consumer~Document~)
+    }
+    class SearchTabPanel {
+        +runSearch() CompletableFuture
+    }
+    class SearchEngine {
+        +searchAsync(String, Collection~Document~) CompletableFuture
+        +findMatchesAsync(Document, String) CompletableFuture
+    }
+    class DocumentViewerPanel {
+        +onNext()
+        +onPrevious()
+        +onDownload()
+    }
+    class DocumentViewerController {
+        +next() Optional~Match~
+        +previous() Optional~Match~
+        +statusText() String
+    }
+    class MatchNavigator {
+        +next() Optional~Match~
+        +previous() Optional~Match~
+        +statusText() String
+    }
+    class DocumentReaderPanel
+    class DocumentExporter {
+        <<interface>>
+        +export(Document, Path)
+    }
+    class FileDocumentExporter {
+        +export(Document, Path)
+    }
+    class Document {
+        +title() String
+        +text() String
+        +searchText() String
+    }
+
+    MainFrame --> DocumentStore
+    MainFrame --> DocumentLibrary
+    MainFrame --> DocumentListController
+    MainFrame --> DocumentListPanel
+    MainFrame --> SearchEngine
+    MainFrame ..> SearchTabPanel : opens
+    MainFrame ..> DocumentReaderPanel : opens
+
+    DocumentListController --> DocumentLibrary
+    DocumentListController --> DocumentListView
+    DocumentListPanel ..|> DocumentListView
+
+    SearchTabPanel --> SearchEngine
+    SearchTabPanel --> DocumentExporter
+    SearchTabPanel ..> DocumentViewerPanel : opens
+
+    DocumentViewerPanel --> DocumentViewerController
+    DocumentViewerPanel --> DocumentExporter
+    DocumentViewerController --> MatchNavigator
+    DocumentViewerController --> Document
+
+    DocumentReaderPanel --> Document
+    DocumentReaderPanel --> DocumentExporter
+    FileDocumentExporter ..|> DocumentExporter
+
+    DocumentStore --> Document
+    DocumentLibrary --> Document
+```
+
+---
+
+### 2.2 Use Case 1: Document Import & Persistence
+
+#### Sequence Diagram
+
+```mermaid
+sequenceDiagram
+    actor User
+    participant Frame as MainFrame
+    participant Store as DocumentStore
+    participant Lib as DocumentLibrary
+    participant Ctrl as DocumentListController
+
+    User->>Frame: clicks File > Import
+    Frame->>Frame: showOpenDialog() and input title
+    Frame->>Store: containsTitle(title)
+    Store-->>Frame: exists (boolean)
+    opt exists == true
+        Frame->>Frame: showConfirmDialog("Replace document?")
+    end
+    Note over Frame,Store: importFile runs on the background Executor
+    Frame->>Store: importFile(source, title, replace)
+    loop for each byte in source
+        Store->>Store: validate byte > 0 (plain ASCII)
+    end
+    alt valid ASCII and save succeeds
+        Store->>Store: save(updated) via temp file, swap documents map
+        Store-->>Frame: invokeLater(refreshDocuments)
+        Frame->>Store: snapshot()
+        Store-->>Frame: List of Document
+        Frame->>Lib: removeAll(oldDocs) and addAll(snapshot)
+        Frame->>Ctrl: refresh()
+    else IOException
+        Store-->>Frame: invokeLater(showMessageDialog(error))
+    end
+```
+
+#### Chosen Solution
+
+TODO (Omar Hasan)
+
+#### Alternatives Considered
+
+TODO (Omar Hasan)
+
+| Alternative | Why We Did Not Choose It |
+| ----------- | ------------------------ |
+|             |                          |
+|             |                          |
+
+---
+
+### 2.3 Use Case 2: Interactive Phrase Search
+
+#### Sequence Diagram
+
+```mermaid
+sequenceDiagram
+    actor User
+    participant Frame as MainFrame
+    participant Lib as DocumentLibrary
+    participant Tabs as SearchTabs
+    participant Tab as SearchTabPanel
+    participant Engine as SearchEngine
+    participant Matcher as PhraseMatcher
+
+    User->>Frame: types query and clicks Search
+    Frame->>Lib: documents()
+    Lib-->>Frame: docs
+    Frame->>Tab: new SearchTabPanel(query, docs, engine, ...)
+    Frame->>Tabs: openTab(query, tab)
+    Frame->>Tab: runSearch()
+    Tab->>Engine: searchAsync(query, documents)
+    Note over Engine,Matcher: runs on background Executor
+    Engine->>Matcher: normalizeQuery(rawQuery)
+    Matcher-->>Engine: normalizedQuery
+    loop for each doc in snapshot
+        Engine->>Matcher: indexOf(doc, normalizedQuery, 0)
+        Matcher-->>Engine: firstIndex
+        opt firstIndex >= 0
+            Engine->>Matcher: count(doc, normalizedQuery)
+            Engine->>Matcher: contextBefore / matchedText / contextAfter
+            Engine->>Engine: add SearchResult to results
+        end
+    end
+    Engine->>Engine: results.sort(BY_TITLE)
+    Engine-->>Tab: invokeLater(showOutcome(outcome))
+    Tab->>Tab: populate JComboBox with matching documents
+```
+
+#### Chosen Solution
+
+TODO (Christopher Perez)
+
+#### Alternatives Considered
+
+TODO (Christopher Perez)
+
+| Alternative | Why We Did Not Choose It |
+| ----------- | ------------------------ |
+|             |                          |
+|             |                          |
+
+---
+
+### 2.4 Use Case 3: Document List, Deletion & Direct Reading
+
+#### Sequence Diagram
+
+```mermaid
+sequenceDiagram
+    actor User
+    participant View as DocumentListView (DocumentListPanel)
+    participant Table as DocumentTableModel
+    participant Ctrl as DocumentListController
+    participant Lib as DocumentLibrary
+    participant Frame as MainFrame
+
+    Note over User,Lib: Bulk Deletion (Controller talks only to DocumentListView interface)
+    User->>View: checks boxes and clicks "Delete selected"
+    View->>Ctrl: requestDelete()
+    Ctrl->>View: checkedDocuments()
+    View->>Table: checkedDocuments()
+    loop for each row in table
+        opt checked.get(row) == true
+            Table->>Table: add documents.get(row) to selected
+        end
+    end
+    Table-->>View: selected
+    View-->>Ctrl: selected
+    Ctrl->>View: showDeleteConfirmation(selected, confirmedAction)
+    alt selected is empty
+        View->>User: show "Select at least one document."
+    else user confirms YES in scrollable dialog
+        View->>Ctrl: confirmedAction.run()
+        Ctrl->>Lib: removeAll(selected)
+        Ctrl->>Ctrl: refresh()
+        Ctrl->>Lib: documents()
+        Lib-->>Ctrl: sortedDocs
+        Ctrl->>View: setDocuments(sortedDocs)
+        View->>Table: setDocuments(sortedDocs)
+    end
+
+    Note over User,Frame: Direct Reading
+    User->>View: double-clicks row
+    View->>Table: documentAt(row)
+    Table-->>View: doc
+    View->>Frame: openDocumentTab(doc)
+```
+
+#### Chosen Solution
+
+TODO (Brian Brown)
+
+#### Alternatives Considered
+
+TODO (Brian Brown)
+
+| Alternative | Why We Did Not Choose It |
+| ----------- | ------------------------ |
+|             |                          |
+|             |                          |
+
+---
+
+### 2.5 Use Case 4: Read a Document with Highlights
+
+#### Sequence Diagram
 
 ```mermaid
 sequenceDiagram
@@ -37,204 +344,229 @@ sequenceDiagram
     participant Tab as SearchTabPanel
     participant Latest as LatestRequest
     participant Engine as SearchEngine
-    participant Viewer as DocumentViewerPanel
+    participant Matcher as PhraseMatcher
     participant Ctrl as DocumentViewerController
     participant Nav as MatchNavigator
+    participant Viewer as DocumentViewerPanel
     participant Frame as MainFrame
 
-    User->>Tab: picks a document in the dropdown
-    Tab->>Latest: ticket = begin()
+    User->>Tab: selects doc in dropdown
+    Tab->>Latest: begin()
+    Latest-->>Tab: ticket
     Tab->>Engine: findMatchesAsync(doc, query)
-    Note over Engine: runs on the executor, not the event thread
-    Engine-->>Tab: future completes with List of Match
-    Tab->>Tab: invokeLater back to the event thread
-    alt ticket is still current
+    Note over Engine,Matcher: runs on background Executor
+    Engine->>Matcher: findAll(doc, normalizedQuery)
+    Matcher-->>Engine: matches
+    Engine-->>Tab: invokeLater(showViewer(ticket, doc, matches))
+    Tab->>Latest: isCurrent(ticket)
+    Latest-->>Tab: current (boolean)
+    alt current == true
         Tab->>Ctrl: new DocumentViewerController(doc, matches)
         Ctrl->>Nav: new MatchNavigator(matches)
         Tab->>Viewer: new DocumentViewerPanel(ctrl, executor, exporter)
         Tab->>Frame: openSearchTab(query, viewer)
-    else a newer selection has begun
-        Tab->>Tab: discard this result
+    else current == false
+        Tab->>Tab: discard stale result
     end
 
     User->>Viewer: clicks Next
     Viewer->>Ctrl: next()
     Ctrl->>Nav: next()
-    Nav-->>Ctrl: Match
-    Ctrl-->>Viewer: Match to highlight
-    Viewer->>Viewer: move the current highlight and update status
+    Nav-->>Ctrl: Optional of Match
+    Ctrl-->>Viewer: Optional of Match
+    Viewer->>Viewer: showCurrent()
 ```
 
-### 3.2 Class Diagram
+#### Chosen Solution
 
-```mermaid
-classDiagram
-    direction LR
-    class DocumentViewerPanel {
-        -JTextArea textArea
-        -JLabel status
-        -DocumentViewerController controller
-        +showCurrent()
-    }
-    class DocumentViewerController {
-        -Document document
-        -MatchNavigator navigator
-        +Optional~Match~ next()
-        +Optional~Match~ previous()
-        +String statusText()
-    }
-    class MatchNavigator {
-        -List~Match~ matches
-        -int current
-        +next() Optional~Match~
-        +previous() Optional~Match~
-        +statusText() String
-    }
-    class Document {
-        <<immutable>>
-        +String title()
-        +String text()
-    }
-    class Match {
-        <<record>>
-        +int start()
-        +int end()
-    }
-    class SearchEngine {
-        +findMatchesAsync(Document, String) CompletableFuture
-    }
-    DocumentViewerPanel --> DocumentViewerController
-    DocumentViewerController --> Document
-    DocumentViewerController --> MatchNavigator
-    MatchNavigator --> Match
-    SearchEngine ..> Match : creates
-```
+- **Read-only text area with highlights:** `DocumentViewerPanel` shows `document.text()` in a read-only `JTextArea` with Swing's `DefaultHighlighter`. Every match is painted yellow once when the viewer opens, and only one orange highlight moves when clicking **Previous** or **Next**.
+- **Shared character positions:** `Document` keeps a lowercased copy (`searchText()`) with the same length as `text()`, so match positions found in UC2 highlight the exact right characters in the original text.
+- **Separated navigation logic:** `DocumentViewerController` checks that every match range fits within `document.length()` and delegates circular navigation (`Previous` and `Next` wrapping around the ends) to `MatchNavigator`. Neither class touches Swing, making them easy to unit test.
+- **Ignoring outdated selections:** Each `SearchTabPanel` owns a `LatestRequest` counter. If the user picks Document A and then immediately picks Document B, Document A's late result is dropped when `isCurrent(ticket)` returns `false`.
 
-`DocumentViewerController` and `MatchNavigator` never touch Swing. The panel is the only class that does, so the controller can be tested by calling the same methods the buttons call.
+#### Alternatives Considered
 
-### 3.3 Chosen Solution
+| Alternative                                             | Why We Did Not Choose It                                                                                                |
+| ------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| Render matches as HTML in a `JEditorPane`               | Requires escaping the entire document into HTML, renders slowly on large files, and forces remapping character offsets. |
+| Re-run the phrase search inside `DocumentViewerPanel`   | Duplicates UC2's matching code and mixes search logic into the viewer.                                                  |
+| Share one `LatestRequest` across `MainFrame`            | Picking a document in one search tab would cancel an in-flight pick in another tab.                                     |
+| Scroll-only reading without `Previous` / `Next` buttons | Does not satisfy UC4; users cannot step through matches in a long document.                                             |
 
-- **Viewer component:** a read-only `JTextArea` holding `document.text()`, with a `DefaultHighlighter` for the highlights. A single text component keeps scrolling, selection, and copy working without extra code.
-- **Highlight offsets:** `Match` offsets come from `Document.searchText()`, which has the same length and character positions as `text()`. So a match found in the search form highlights the right characters in the original text with no mapping.
-- **Navigation:** `DocumentViewerController` owns a `MatchNavigator` (from use case 2) and only forwards `next()` and `previous()`. The circular wrap-around logic is in one place.
-- **Scroll:** after each move, the panel scrolls the current match into view with `modelToView2D`.
+---
 
-**Why this design:** it keeps the MVC split (model, controller, view), keeps the viewer free of search logic (the panel takes its matches as input), and reuses the navigator rather than writing a second one.
+### 2.6 Use Case 5: Download a Document
 
-### 3.4 Alternatives Considered
-
-| Alternative | Why it was not chosen |
-|-------------|------------------------|
-| Render matches as HTML in a `JEditorPane` | Needs HTML escaping of the whole document, and large documents render slowly. Offsets from the search form would also need translating into HTML positions. |
-| Run the search again inside the viewer | Duplicates the work of use case 2 and gives the viewer a second source of truth for match positions. |
-| Load the text into Swing on the event thread when the document is imported | Large documents would freeze the window while loading. Import belongs on the executor (case 1). |
-| Scroll-only navigation with no Previous/Next | Does not meet the use case. Users cannot step through matches in a long document. |
-
-## 4. Use Case 5: Download a Document
-
-### 4.1 Sequence
+#### Sequence Diagram
 
 ```mermaid
 sequenceDiagram
     actor User
-    participant Viewer as DocumentViewerPanel
-    participant Chooser as JFileChooser
-    participant Exec as Executor
-    participant Exp as FileDocumentExporter
-    participant Dlg as JOptionPane
+    participant Panel as Viewer / Reader Panel
+    participant Exp as DocumentExporter (FileDocumentExporter)
 
-    User->>Viewer: clicks Download
-    Viewer->>Chooser: showSaveDialog (modal dialog, allowed by Nov 9 change)
-    Chooser-->>Viewer: chosen Path
-    Viewer->>Exec: does the file already exist (quick check)
-    Exec-->>Viewer: result, back on the event thread
+    User->>Panel: clicks Download
+    Panel->>Panel: JFileChooser.showSaveDialog() -> target
+    Note over Panel,Exp: Files.exists(target) runs on background Executor
+    Panel->>Panel: check Files.exists(target), return via invokeLater
     opt file already exists
-        Viewer->>Dlg: Replace the existing file? (Yes or No)
+        Panel->>User: showConfirmDialog("Replace the existing file?")
     end
-    Viewer->>Exec: save task
-    Exec->>Exp: export(document, path)
-    Note over Exp: refuses non-ASCII text, then writes a temp file and moves it into place
-    Exp-->>Viewer: future completes, or fails with the IOException as its cause
-    Viewer->>Dlg: invokeLater, show "Saved to" the path or the error
+    Note over Panel,Exp: export runs on background Executor via DocumentExporter interface
+    Panel->>Exp: export(document, target)
+    Exp->>Exp: encode US-ASCII, write .tmp file, move to target
+    alt export succeeds
+        Exp-->>Panel: invokeLater(show "Saved to " + target)
+    else IOException
+        Exp-->>Panel: invokeLater(show error message)
+    end
 ```
 
-### 4.2 Class Diagram
+#### Chosen Solution
 
-```mermaid
-classDiagram
-    class DocumentViewerPanel {
-        -Executor executor
-        -DocumentExporter exporter
-        +onDownload()
-    }
-    class DocumentExporter {
-        <<interface>>
-        +export(Document, Path) void
-    }
-    class FileDocumentExporter {
-        +export(Document, Path) void
-    }
-    class Document {
-        <<immutable>>
-        +String text()
-    }
-    DocumentViewerPanel --> DocumentExporter
-    FileDocumentExporter ..|> DocumentExporter
-    DocumentExporter --> Document
+- **Polymorphic export through** `DocumentExporter`**:** Both `DocumentViewerPanel` and `DocumentReaderPanel` depend on the `DocumentExporter` interface rather than calling `FileDocumentExporter` directly. This keeps export logic in one place and lets JUnit tests pass in fake exporters.
+- **Validate ASCII before writing:** `FileDocumentExporter` encodes `document.text()` as US-ASCII before opening any file. Non-ASCII text throws an `IOException` immediately without creating or overwriting a file.
+- **Safe file replacement:** Bytes are written to a temporary `.tmp` file in the target folder and moved into place with `ATOMIC_MOVE` / `REPLACE_EXISTING` (cleaning up the temp file in `finally`), so a failed write never leaves a half-written file.
+- **Off-EDT existence check:** Even `Files.exists(target)` runs on the background executor so a slow drive cannot freeze the UI before showing the overwrite confirmation dialog.
+
+TODO (Abhinav Vatash)
+
+#### Alternatives Considered
+
+| Alternative                                       | Why We Did Not Choose It                                                                                |
+| ------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| Write directly to `target` with `Files.write`     | A crash or full disk mid-write would leave a corrupted file and destroy any existing file at that path. |
+| Export as ISO-8859-1 or UTF-8                     | Does not match the plain US-ASCII rule enforced by UC1 import.                                          |
+| Copy the original imported file from disk         | We store document text, not file paths, and the original file may have moved or been deleted.           |
+| Run the file check or save on the Swing UI thread | Writing a multi-megabyte file would freeze the window.                                                  |
+| TODO (Abhinav Vatash)                             |                                                                                                         |
+
+---
+
+## 3. Implementation
+
+### 3.1 Major Class Skeletons
+
+```java
+// models/Document.java — Immutable document with pre-lowercased searchText
+public final class Document {
+    public Document(String title, String text);
+    public String title();
+    public String text();
+    public String searchText(); // same length as text(), ASCII A-Z lowercased
+    public int length();
+}
+
+// models/DocumentLibrary.java — Title-sorted list model for UC3
+public final class DocumentLibrary {
+    public void add(Document document);
+    public void addAll(Collection<Document> documents);
+    public List<Document> documents();
+    public void removeAll(Collection<Document> documentsToRemove);
+    public int size();
+}
+
+// controllers/DocumentStore.java — Saves and loads imported documents on disk
+public final class DocumentStore {
+    public DocumentStore(File saveFile);
+    public boolean containsTitle(String title);
+    public List<Document> snapshot();
+    public synchronized void load() throws IOException;
+    public synchronized void importFile(File source, String title, boolean replace) throws IOException;
+}
+
+// controllers/SearchEngine.java — Runs phrase search and match lookup
+public final class SearchEngine {
+    public SearchEngine(Executor executor);
+    public CompletableFuture<SearchOutcome> searchAsync(String rawQuery, Collection<Document> documents);
+    public CompletableFuture<List<Match>> findMatchesAsync(Document doc, String rawQuery);
+    public static SearchOutcome search(String rawQuery, Collection<Document> documents, BooleanSupplier cancelled);
+    public static List<Match> findMatches(Document doc, String rawQuery);
+}
+
+// controllers/DocumentListController.java — Coordinates DocumentLibrary and DocumentListView
+public final class DocumentListController {
+    public DocumentListController(DocumentLibrary library, DocumentListView view);
+    public void refresh();
+}
+
+// controllers/DocumentViewerController.java — Holds viewer document and match navigation
+public final class DocumentViewerController {
+    public DocumentViewerController(Document document, List<Match> matches);
+    public List<Match> matches();
+    public Optional<Match> current();
+    public Optional<Match> next();
+    public Optional<Match> previous();
+    public String statusText();
+}
+
+// controllers/DocumentExporter.java — Single-method interface for exporting files
+@FunctionalInterface
+public interface DocumentExporter {
+    void export(Document document, Path destination) throws IOException;
+}
+
+// views/MainFrame.java — Single main window wiring UC1-UC5 together
+public final class MainFrame extends JFrame {
+    public MainFrame(ExecutorService executor);
+    public void openSearchTab(String searchTerm, JComponent content);
+    public void openDocumentTab(Document document);
+}
 ```
 
-### 4.3 Chosen Solution
+### 3.2 Tricky Pieces & Code Coupling
 
-- **Team exporter:** the viewer saves through the team's `DocumentExporter` interface, implemented by `FileDocumentExporter` (merged from `origin/main`). There is one save path in the app. The team's `DocumentReaderPanel` uses the same exporter.
-- **ASCII copy:** the exporter encodes the text as US-ASCII before it opens any file. A character outside ASCII fails the save with an `IOException`, and no file is created. A replaced character never reaches the disk.
-- **Safe write:** the bytes go to a temp file in the target folder, which is then moved over the target. A failed write leaves no partial file at the target.
-- **Overwrite check:** if the target already exists, the viewer asks before replacing it. The exporter replaces without asking, so the check happens in the viewer first.
-- **Dialog and worker:** the save dialog is a modal `JFileChooser`. The existence check and the write run on the executor, and the result comes back through `SwingUtilities.invokeLater`, so the window keeps responding while a large file is written.
+If another CS 151 team reads our code, these are the main parts to watch out for:
 
-**Why this design:** the store keeps only text (the file on disk may have moved or been deleted), so the download rebuilds the file from the text. The team's import and exporter already use US-ASCII, so the two sides agree. Using the team's exporter avoids a second, byte-exact save path. The cost is that text with characters outside ASCII cannot be downloaded yet (see Open Questions).
+1. **Shared Thread Pool (`LocalSearchEngine` and `MainFrame`):** `LocalSearchEngine.main` creates one 2-thread `ExecutorService` and hands it to `MainFrame`, which shuts it down when the window closes. All disk I/O and searching run on those worker threads, and every UI update returns to Swing through `SwingUtilities.invokeLater`.
+2. **Two Document Holders in `MainFrame` (`DocumentStore` vs. `DocumentLibrary`):** `DocumentStore` handles saving and loading `~/.local-search-engine.ser`, while `DocumentLibrary` feeds the sorted left-hand table. After startup load or an import, `MainFrame.refreshDocuments()` copies `store.snapshot()` into `library`. Right now, `DocumentListController` only deletes from `DocumentLibrary` in memory, so deleted files vanish during the session but return if you restart or import again.
+3. **Dropdown Refills and Fast Clicks (`SearchTabPanel` and `LatestRequest`):** Adding items to a Swing `JComboBox` fires its click listener automatically, so `SearchTabPanel` sets a `populating` flag while loading results so the first document does not open on its own. When the user clicks between documents quickly, `LatestRequest` tracks the newest click with a counter so a slower earlier click does not open its tab afterward.
+4. **Keeping Highlight Positions Exact (`Document` and `AsciiText`):** `Document` builds a lowercased copy (`searchText()`) by converting only ASCII `A`–`Z` one-for-one. Because the length never changes, every `Match(start, end)` found during search highlights the exact same characters in the original text.
+5. **Headless Unit Tests (73 JUnit 5 Tests):** To test without opening windows (`-Djava.awt.headless=true`), our tests swap in fake implementations of `DocumentListView` and `DocumentExporter` and call the view methods directly instead of simulating mouse clicks.
 
-### 4.4 Alternatives Considered
+---
 
-| Alternative | Why it was not chosen |
-|-------------|------------------------|
-| Write as ISO-8859-1, so any imported bytes round-trip exactly | This was the design before the team's version was merged. It needs import (case 1) and the exporter to change from US-ASCII, and the team has already merged US-ASCII code. It is kept as an open question. |
-| Write as UTF-8 | Still changes the bytes of non-ASCII input. It would need the same import change as ISO-8859-1, and the team's code is ASCII. |
-| Keep our own `DocumentDownloader` next to the team's exporter | Two save paths in one app, with different rules for non-ASCII text. Dropped. |
-| Copy the original file with `Files.copy` | The store holds text, not the original file, and the original may be gone. |
-| Write on the event thread | A large write freezes the window. This breaks the rule that nothing may freeze the UI. |
+## 4. Timeline and Responsibility
 
-## 5. Implementation Notes
+### 4.1 Team Work Distribution
 
-**Class skeletons (this section):**
+| Team Member           | Primary Responsibility                                         | Key Classes & Tests                                                                                                                                                                                                                                    |
+| --------------------- | -------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **Omar Hasan**        | Use Case 1: Document Import & Persistence                      | `DocumentStore`, `DocumentStoreTest`, initial `MainFrame` import/load wiring                                                                                                                                                                           |
+| **Christopher Perez** | Use Case 2: Phrase Search & Search Tabs                        | `SearchEngine`, `PhraseMatcher`, `Document`, `AsciiText`, `Match`, `SearchResult`, `SearchOutcome`, `SearchTabs`, `SearchEngineTest`, `PhraseMatcherTest`, `AsciiTextTest`, `SearchTabsTest`                                                           |
+| **Brian Brown**       | Use Case 3: Document List, Deletion & Initial Design Doc       | `DocumentLibrary`, `DocumentListController`, `DocumentListView`, `DocumentListPanel`, `DocumentTableModel`, `DocumentLibraryTest`, `DocumentListControllerTest`, `DocumentTableModelTest`, initial design document draft                               |
+| **Anurag Vatash**     | Use Case 4: Highlighted Viewer, Match Navigation & Integration | `DocumentViewerController`, `MatchNavigator`, `LatestRequest`, `DocumentViewerPanel`, `SearchTabPanel`, `DocumentViewerControllerTest`, `MatchNavigatorTest`, `LatestRequestTest`, `DocumentViewerPanelTest`, `SearchTabPanelTest`, `MainFrame` wiring |
+| **Abhinav Vatash**    | Use Case 5: Document Export & Read-Only Reader                 | `DocumentExporter`, `FileDocumentExporter`, `DocumentReaderPanel`, `FileDocumentExporterTest`, `DocumentReaderPanelTest`                                                                                                                               |
 
-- `controllers/DocumentStore`: the team's case 1 store (from `doc-import`). It keeps imported documents as text, saves them to a file, and lists them with `snapshot()`. Our in-memory stand-in was removed when the two were merged.
-- `controllers/LatestRequest`: the stale-result guard (see 5.1).
-- `controllers/DocumentViewerController`: wraps one document and its matches, and delegates navigation to `MatchNavigator`.
-- `controllers/DocumentExporter` (interface) and `controllers/FileDocumentExporter`: the ASCII write through a temp file (see 4.3). Both come from the team's `origin/main`.
-- `views/DocumentViewerPanel`: the highlights, Previous/Next, status text, and the Download button. It searches nothing.
-- `views/SearchTabPanel`: the document dropdown. It opens the viewer tab through `MainFrame.openSearchTab`.
+### 4.2 Major Milestones
 
-**Tricky pieces (documented in code with comments):**
+| Date            | Milestone / Deliverable                                                                     | Owner(s)                       |
+| --------------- | ------------------------------------------------------------------------------------------- | ------------------------------ |
+| Nov 9, 2026     | Requirement revision: single `MainFrame`, split pane, closable search tabs, non-blocking UI | Full Team                      |
+| Nov 26–27, 2026 | Initial Design Document draft                                                               | Brian Brown                    |
+| Nov 28, 2026    | Design Document update; Use Case 2 (Phrase Search)                                          | Brian Brown, Christopher Perez |
+| Nov 29, 2026    | Use Case 4 (Highlighted Viewer) & Use Case 5 (Document Download)                            | Anurag Vatash, Abhinav Vatash  |
+| Dec 1, 2026     | Use Case 1 (Document Import & Persistence)                                                  | Omar Hasan                     |
+| Dec 4, 2026     | Use Case 3 (Document List & Deletion)                                                       | Brian Brown                    |
+| Dec 5–6, 2026   | Integration on `main` (`MainFrame` wiring, `pom.xml` fix, 73 headless tests passing)        | Full Team                      |
+| Dec 7, 2026     | Final Design Document review & Presentation                                                 | Full Team                      |
 
-1. **Highlight swap.** Moving to the next match removes the old current-match highlight and adds the new one. Both steps happen on the event thread in one method, so a repaint never shows two current matches.
-2. **Stale-result guard (`LatestRequest`).** Each document selection takes a ticket with `begin()`. When the match list comes back, the result is shown only if `isCurrent(ticket)` is still true. Without this guard, clicking A and then B quickly could open a tab for A after B.
-3. **Non-ASCII text (`FileDocumentExporter`).** The text is encoded before any file is opened, so a character outside ASCII fails the save and leaves no file. The viewer shows the reason in a dialog. `DocumentViewerPanelTest` saves a document containing a euro sign and checks that the target file is not created.
-4. **Thread hops.** Executor work never touches Swing. Every result goes back to the event thread with `SwingUtilities.invokeLater`, and the panel checks the ticket before it changes any component.
+---
 
-**Tests:** each test calls the method a button calls (for example `next()`, or `startSave`, which `onDownload` calls after the dialog). No test clicks a button, so the tests run without a display and do not depend on component layout.
+## 5. Adjustments
 
-## 6. Adjustments: Nov 9 Requirement Change
+### 5.1 Nov 9 Requirement Changes
 
-The Nov 9 change is final and affects this section:
+- **One Main Window Plus Dialogs:** Everything stays in one `MainFrame` split into a left document list and right-side tabs instead of opening separate windows. Modal dialogs (`JFileChooser`, `JOptionPane`) are allowed for user prompts as long as file work runs off the UI thread.
+- **Closable Search Tabs:** Each search opens its own closable tab named after the search term (`SearchTabs`), unblocking the UI immediately for new queries.
+- **Dropdown Inside Search Tabs:** Each `SearchTabPanel` displays a dropdown at the top listing matching documents sorted by title; picking a document opens its highlighted viewer tab.
 
-- **One main frame.** The viewer is a closable tab on the right of the main frame. It is not a separate window.
-- **Closable search tabs on the right.** Each search opens its own tab, named with the search term. Closing a tab removes only that tab.
-- **Dialogs are allowed.** The save dialog (`JFileChooser`) and result messages (`JOptionPane`) may open. They must not run the work behind them.
-- **Nothing may freeze the UI.** Every search, match finding, and file write runs on the executor.
+### 5.2 Adjustments During Implementation
 
-## 7. Open Questions
-
-- **Dropdown contents.** Does the search tab's dropdown list only documents that match the query, or all documents? The search tab currently lists matching documents, as the plan says. The Nov 9 text says "all documents", so the team must confirm before the search tab is merged.
-- **Which reader stays.** The team's `DocumentReaderPanel` (opened by `MainFrame.openDocumentTab`) and our `DocumentViewerPanel` both have a Download button. Only the viewer has highlights and Previous/Next. One of them should go, or the reader should be folded into the viewer.
-- **Non-ASCII text.** Import (case 1, on the `doc-import` branch) decodes with US-ASCII, so characters above 127 are lost at import, and downloads refuse text that has them. If the course needs exact copies of non-ASCII files, both import and the exporter must change to ISO-8859-1 (see 4.4). The team must decide.
-- **Design doc filename.** This file is `design/design_doc.md`, without a space, so GitHub links need no `%20` encoding.
+- **Consistent ASCII Enforcement:** Both `DocumentStore.importFile` and `FileDocumentExporter` reject non-ASCII bytes with an error message so import and export follow the same rule.
+- **Shared Export Contract:** Both `DocumentViewerPanel` (opened from a search tab) and `DocumentReaderPanel` (opened by double-clicking the document list) share `DocumentExporter` / `FileDocumentExporter`.
+- **Maven Entry Point Fix:** Updated `pom.xml` `<mainClass>` from `app.LocalSearchEngine` to `views.LocalSearchEngine` to match our MVC package structure.
+- **Remaining Limitations to Address Later:**
+  - `SearchEngine` checks cancellation between documents, but closing a tab in `SearchTabs` does not yet cancel an active search future.
+  - UC3 deletions remove documents from `DocumentLibrary` in memory; persisting deletions to `~/.local-search-engine.ser` requires adding a delete method to `DocumentStore`.
+  - `DocumentReaderPanel` and `DocumentViewerPanel` remain separate panels sharing `DocumentExporter`, though they could be unified into one viewer panel with an empty match list.

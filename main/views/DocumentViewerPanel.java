@@ -52,7 +52,7 @@ public final class DocumentViewerPanel extends JPanel {
     private static final Highlighter.HighlightPainter MATCH_PAINTER =
             new DefaultHighlighter.DefaultHighlightPainter(new Color(255, 235, 120));
 
-    /** Orange for the current match. It is drawn over the yellow one below it. */
+    /** Orange for the current match. Painted after the yellow one, so it shows on top. */
     private static final Highlighter.HighlightPainter CURRENT_PAINTER =
             new DefaultHighlighter.DefaultHighlightPainter(new Color(255, 150, 40));
 
@@ -86,6 +86,9 @@ public final class DocumentViewerPanel extends JPanel {
         textArea.setEditable(false);
         textArea.setLineWrap(true);
         textArea.setWrapStyleWord(true);
+        // Layered highlights paint last-added first, so the yellow match would cover the
+        // orange current match. Non-layered highlights paint in add order, yellow then orange.
+        ((DefaultHighlighter) textArea.getHighlighter()).setDrawsLayeredHighlights(false);
         // Every match is highlighted once, here. Moving between matches only swaps the
         // current highlight, so Next and Previous stay fast on a long document.
         for (Match m : controller.matches()) {
@@ -221,7 +224,7 @@ public final class DocumentViewerPanel extends JPanel {
 
         Optional<Match> current = controller.current();
         if (current.isPresent()) {
-            // Added last, so it paints on top of the yellow highlight under it.
+            // Added last. Non-layered highlights paint in add order, so orange stays on top.
             currentTag = addHighlight(current.get(), CURRENT_PAINTER);
             scrollToMatch(current.get());
         }
@@ -263,6 +266,13 @@ public final class DocumentViewerPanel extends JPanel {
         } catch (BadLocationException e) {
             throw new IllegalStateException("match " + m + " is outside the text", e);
         }
+    }
+
+    /**
+     * @return the highlighter's layered-draw flag; false means later highlights paint on top
+     */
+    boolean drawsLayeredHighlights() {
+        return ((DefaultHighlighter) textArea.getHighlighter()).getDrawsLayeredHighlights();
     }
 
     /** @return how many matches carry the ordinary (yellow) highlight */

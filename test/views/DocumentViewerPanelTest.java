@@ -41,6 +41,8 @@ class DocumentViewerPanelTest {
         assertEquals(0, viewer.currentHighlightStart());
         assertEquals("1 of 3 matches", viewer.statusText());
         assertTrue(viewer.navigationEnabled());
+        // Layered painting would draw the yellow match over the orange current match.
+        assertFalse(viewer.drawsLayeredHighlights());
     }
 
     @Test
